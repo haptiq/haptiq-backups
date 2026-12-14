@@ -58,6 +58,24 @@ Or add to crontab for automatic execution:
 
 The script compares the last backup time with the scheduled time from each site's configuration and only runs backups when they're due. This allows you to run the script frequently without creating unnecessary backups.
 
+## Logging
+
+The script writes its log to `~/logs/haptiq-backup.log`. Logging can be adjusted with these environment variables:
+
+| Variable       | Default                       | Description |
+|----------------|-------------------------------|-------------|
+| `LOG_FILE`     | `~/logs/haptiq-backup.log`    | Path to the log file. |
+| `LOG_LEVEL`    | `info`                        | `error` only logs errors. `info` also logs backups, pruning and warnings. `debug` additionally logs routine messages, e.g. when a backup is up to date and gets skipped. |
+| `LOG_MAX_SIZE` | `5M`                          | When the log file exceeds this size, it gets rotated. Supports `K`, `M` and `G` suffixes. |
+| `LOG_KEEP`     | `5`                           | Number of rotated log files to keep (`.log.1` to `.log.5`). Older ones are deleted. |
+
+The size check happens once at the start of every run. Rotation is built in, so neither root access nor `logrotate` is required.
+
+Set the variables in your crontab, e.g.:
+```bash
+*/5 * * * * LOG_LEVEL=debug LOG_MAX_SIZE=10M /path/to/haptiq-backups.sh
+```
+
 ## License
 
 Licensed under the GNU General Public License v3 (GPLv3). See [LICENSE](LICENSE) file.
