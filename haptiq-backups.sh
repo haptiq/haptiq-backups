@@ -7,7 +7,7 @@
 # Creates encrypted WordPress backups using restic and stores
 # them on an external storage server.
 #
-# Version: 0.2.0
+# Version: 0.3.0
 #
 # Copyright (C) 2026 Claudio Rimann / Haptiq GmbH
 #
@@ -30,22 +30,138 @@
 # =============================================================
 # Set default variables
 # =============================================================
-SCRIPT_VERSION="0.2.0"
+SCRIPT_VERSION="0.3.0"
 PATH=$PATH:~/bin:/usr/local/bin:/usr/bin:/bin:/opt/share/bin
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SITES="$HOME/.config/haptiq-backups"
 LOG_FILE="${LOG_FILE:-$HOME/logs/haptiq-backup.log}"
+LOG_LEVEL=$(echo "${LOG_LEVEL:-info}" | tr '[:upper:]' '[:lower:]')
+LOG_MAX_SIZE="${LOG_MAX_SIZE:-5M}"
+LOG_KEEP="${LOG_KEEP:-5}"
 
 # Create log directory if it doesn't exist
 mkdir -p "$(dirname "$LOG_FILE")"
 
 
 # =============================================================
+# Map a log level name to a numeric value
+#
+# Lower values are more important. Returns 1 for unknown levels.
+# =============================================================
+log_level_value() {
+	case "$1" in
+		error) echo 1 ;;
+		info)  echo 2 ;;
+		debug) echo 3 ;;
+		*)     return 1 ;;
+	esac
+}
+
+
+# =============================================================
 # Logging function with timestamps
+#
+# Usage: log <error|info|debug> "message"
+# Messages above the configured LOG_LEVEL are discarded.
 # =============================================================
 log() {
+	local level_value
+	level_value=$(log_level_value "$1") || level_value=2
+	shift
+
+	if [ "$level_value" -gt "$LOG_LEVEL_VALUE" ]; then
+		return 0
+	fi
+
 	echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOG_FILE"
 }
+
+
+# =============================================================
+# Convert a size like 500K, 5M or 1G into bytes
+# =============================================================
+size_to_bytes() {
+	local size
+	size=$(echo "$1" | tr '[:lower:]' '[:upper:]')
+
+	if [[ ! "$size" =~ ^([0-9]+)([KMG]?)B?$ ]]; then
+		return 1
+	fi
+
+	local number="${BASH_REMATCH[1]}"
+	case "${BASH_REMATCH[2]}" in
+		K) echo $((number * 1024)) ;;
+		M) echo $((number * 1024 * 1024)) ;;
+		G) echo $((number * 1024 * 1024 * 1024)) ;;
+		*) echo "$number" ;;
+	esac
+}
+
+
+# =============================================================
+# Rotate the log file
+#
+# If the log file exceeds LOG_MAX_SIZE, it gets rotated
+# (.log → .log.1 → … → .log.$LOG_KEEP) and the oldest
+# one is deleted. Works without root or logrotate.
+# =============================================================
+rotate_log() {
+	if [[ ! -f "$LOG_FILE" ]]; then
+		return 0
+	fi
+
+	local size
+	size=$(wc -c < "$LOG_FILE" | tr -d ' ')
+	if [ "$size" -lt "$LOG_MAX_BYTES" ]; then
+		return 0
+	fi
+
+	# Delete the oldest log, plus any leftovers from a previously higher LOG_KEEP
+	local rotated_file
+	for rotated_file in "$LOG_FILE".*; do
+		local suffix="${rotated_file##*.}"
+		if [[ "$suffix" =~ ^[0-9]+$ ]] && [ "$suffix" -ge "$LOG_KEEP" ]; then
+			rm -f "$rotated_file"
+		fi
+	done
+
+	# Shift the remaining logs up by one
+	local i
+	for (( i = LOG_KEEP - 1; i >= 1; i-- )); do
+		if [[ -f "$LOG_FILE.$i" ]]; then
+			mv "$LOG_FILE.$i" "$LOG_FILE.$((i + 1))"
+		fi
+	done
+
+	if [ "$LOG_KEEP" -gt 0 ]; then
+		mv "$LOG_FILE" "$LOG_FILE.1"
+	else
+		rm -f "$LOG_FILE"
+	fi
+}
+
+
+# =============================================================
+# Validate log settings and rotate the log file if needed
+# =============================================================
+if ! LOG_LEVEL_VALUE=$(log_level_value "$LOG_LEVEL"); then
+	LOG_LEVEL_VALUE=2
+	log info "Warning: Invalid LOG_LEVEL '$LOG_LEVEL', using 'info'"
+	LOG_LEVEL="info"
+fi
+
+if ! LOG_MAX_BYTES=$(size_to_bytes "$LOG_MAX_SIZE"); then
+	log info "Warning: Invalid LOG_MAX_SIZE '$LOG_MAX_SIZE', using '5M'"
+	LOG_MAX_SIZE="5M"
+	LOG_MAX_BYTES=$(size_to_bytes "$LOG_MAX_SIZE")
+fi
+
+if [[ ! "$LOG_KEEP" =~ ^[0-9]+$ ]]; then
+	log info "Warning: Invalid LOG_KEEP '$LOG_KEEP', using '5'"
+	LOG_KEEP=5
+fi
+
+rotate_log
 
 
 # =============================================================
@@ -153,28 +269,28 @@ date_compat() {
 # storage server, and if not, initializes a new one.
 # =============================================================
 setup_restic_repository() {
-	log "Checking restic repository setup for $SITE_DOMAIN..."
-	
+	log debug "Checking restic repository setup for $SITE_DOMAIN..."
+
 	# Check if repository exists and is accessible
-	log "Checking restic repository at $RESTIC_REPOSITORY_REMOTE"
+	log debug "Checking restic repository at $RESTIC_REPOSITORY_REMOTE"
 	if restic cat config --repo="$RESTIC_REPOSITORY_REMOTE" &>/dev/null; then
-		log "Restic repository exists and is accessible"
+		log debug "Restic repository exists and is accessible"
 		return 0
 	else
 		# More specific error handling (optional)
-		log "Repository check failed - could be:"
-		log "  - Repository doesn't exist"
-		log "  - Wrong password (RESTIC_PASSWORD)"
-		log "  - Connection issues"
-		log "Attempting to initialize..."
+		log info "Repository check failed - could be:"
+		log info "  - Repository doesn't exist"
+		log info "  - Wrong password (RESTIC_PASSWORD)"
+		log info "  - Connection issues"
+		log info "Attempting to initialize..."
 	fi
 
 	# Repository doesn't exist - initialize it
 	if restic init --repo="$RESTIC_REPOSITORY_REMOTE"; then
-		log "Backup Repository initialized for $SITE_DOMAIN"
+		log info "Backup Repository initialized for $SITE_DOMAIN"
 		return 0
 	else
-		log "Error: Failed to initialize restic repository for $SITE_DOMAIN"
+		log error "Error: Failed to initialize restic repository for $SITE_DOMAIN"
 		return 1
 	fi
 }
@@ -184,7 +300,7 @@ setup_restic_repository() {
 # Export the database using WP-CLI
 # =============================================================
 export_db() {
-	log "Exporting database"
+	log debug "Exporting database"
 	wp db export "/tmp/$SITE_DOMAIN.sql" --path="$SITE_PATH" --add-drop-table --single-transaction
 }
 
@@ -193,41 +309,41 @@ export_db() {
 # Run backup
 # =============================================================
 run_backup() {
-	log "Processing $SITE_DOMAIN backup"
-	
+	log info "Processing $SITE_DOMAIN backup"
+
 	if ! setup_restic_repository; then
-		log "Error: Could not set up restic repository for $SITE_DOMAIN"
-		log "Skipping backup for this site"
-		log "------"
+		log error "Error: Could not set up restic repository for $SITE_DOMAIN"
+		log error "Skipping backup for this site"
+		log error "------"
 		return 1
 	fi
 
 	# Create database export
-	log "Exporting database for $SITE_DOMAIN"
+	log info "Exporting database for $SITE_DOMAIN"
 	if ! export_db; then
-		log "Error: Database export failed for $SITE_DOMAIN"
-		log "Skipping backup for this site"
-		log "------"
+		log error "Error: Database export failed for $SITE_DOMAIN"
+		log error "Skipping backup for this site"
+		log error "------"
 		return 1
 	fi
 
 	# Run the backup (this will backup both the site files & exported database)
 	if restic backup "$SITE_PATH" "/tmp/$SITE_DOMAIN.sql" --repo="$RESTIC_REPOSITORY_REMOTE" --tag "v=$SCRIPT_VERSION"; then
-		log "Backup for $SITE_DOMAIN completed successfully"
+		log info "Backup for $SITE_DOMAIN completed successfully"
 	else
-		log "Error: Backup failed for $SITE_DOMAIN"
+		log error "Error: Backup failed for $SITE_DOMAIN"
 		return 1
 	fi
 
 	# Remove the exported database file
 	if rm "/tmp/$SITE_DOMAIN.sql"; then
-		log "Temporary database dump file for $SITE_DOMAIN removed"
+		log debug "Temporary database dump file for $SITE_DOMAIN removed"
 	else
-		log "Warning: Could not remove temporary database dump file for $SITE_DOMAIN"
+		log info "Warning: Could not remove temporary database dump file for $SITE_DOMAIN"
 	fi
 
-	log "Backup for $SITE_DOMAIN completed."
-	log "------"
+	log info "Backup for $SITE_DOMAIN completed."
+	log info "------"
 
 	return 0
 }
@@ -239,7 +355,7 @@ run_backup() {
 # Deletes old backups according to the retention rules
 # =============================================================
 remove_old_backups() {
-	log "Processing old backups for $SITE_DOMAIN"
+	log info "Processing old backups for $SITE_DOMAIN"
 
 	# Use config values if set, otherwise use defaults
 	KEEP_YEARLY="${KEEP_YEARLY:-}"
@@ -260,10 +376,10 @@ remove_old_backups() {
 	
 	restic forget --repo="$RESTIC_REPOSITORY_REMOTE" --prune $KEEP_ARGS
 	
-	log "Old backups have been removed"
-	
+	log info "Old backups have been removed"
+
 	# Clean up old cache directories
-	log "Cleaning up old cache directories..."
+	log debug "Cleaning up old cache directories..."
 	restic cache --cleanup --repo="$RESTIC_REPOSITORY_REMOTE" 2>/dev/null || true
 }
 
@@ -303,9 +419,7 @@ get_last_schedule_time() {
 		local target_weekday="$weekday_field"
 		local days_back
 		
-		echo "DEBUG: target_weekday='$target_weekday'" >&2
-		echo "DEBUG: today_weekday='$today_weekday'" >&2
-		echo "DEBUG: weekday_field='$weekday_field'" >&2
+		log debug "target_weekday='$target_weekday' today_weekday='$today_weekday' weekday_field='$weekday_field'" >&2
 		if [ "$target_weekday" -eq "$today_weekday" ]; then
 			days_back=0
 		else
@@ -450,18 +564,18 @@ should_run_backup() {
 	
 	# Safety check for empty values
 	if [[ -z "$last_schedule" || -z "$last_backup" ]]; then
-		log "Error: Empty timestamp values - last_schedule='$last_schedule' last_backup='$last_backup'"
+		log error "Error: Empty timestamp values for $SITE_DOMAIN - last_schedule='$last_schedule' last_backup='$last_backup'"
 		return 1
 	fi
-	
+
 	# Check if the last scheduled time is after the last backup
 	if [ "$last_schedule" -gt "$last_backup" ]; then
-		log "Backup is overdue! Running now..."
-		
+		log info "Backup for $SITE_DOMAIN is overdue! Running now..."
+
 		# Check restic lockfile to avoid multiple backups running at once
 		local LOCKS=$(restic list locks --repo="$RESTIC_REPOSITORY_REMOTE" --quiet)
 		if [ -n "$LOCKS" ]; then
-			log "Lock detected for $SITE_DOMAIN. Checking if stale..."
+			log info "Lock detected for $SITE_DOMAIN. Checking if stale..."
 			
 			# Try to unlock stale locks (restic unlock only removes locks older than 30min by default)
 			restic unlock --repo="$RESTIC_REPOSITORY_REMOTE" >/dev/null 2>&1
@@ -469,16 +583,16 @@ should_run_backup() {
 			# Check again if locks still exist after unlock attempt
 			local LOCKS_AFTER=$(restic list locks --repo="$RESTIC_REPOSITORY_REMOTE" --quiet)
 			if [ -z "$LOCKS_AFTER" ]; then
-				log "Removed stale lock. Proceeding with backup..."
+				log info "Removed stale lock. Proceeding with backup..."
 			else
-				log "Active backup running for $SITE_DOMAIN. Skipping."
+				log info "Active backup running for $SITE_DOMAIN. Skipping."
 				return 1
 			fi
 		fi
 
 		return 0
 	else
-		log "Backup is up to date. Skipping."
+		log debug "Backup for $SITE_DOMAIN is up to date. Skipping."
 		return 1
 	fi
 }
@@ -490,18 +604,21 @@ should_run_backup() {
 # Actually runs the whole script, looping through all site backups
 # ===================================================
 if [[ ! -d "$SITES" ]]; then
-	log "Error: Sites directory '$SITES' not found"
+	log error "Error: Sites directory '$SITES' not found"
 	exit 1
 fi
+
+# Number of sites where a backup was attempted during this run
+BACKUPS_ATTEMPTED=0
 
 for SITE in "$SITES"/*.env; do
 
 	if [[ ! -f "$SITE" ]]; then
-		log "No .env files found in $SITES"
+		log error "Error: No .env files found in $SITES"
 		break
 	fi
-	
-	log "Loading configuration from $(basename "$SITE")..."
+
+	log debug "Loading configuration from $(basename "$SITE")..."
 
 	# Source environment file first, so all functions can access variables
 	set -a
@@ -510,13 +627,14 @@ for SITE in "$SITES"/*.env; do
 
 	# Check if required variables are set
 	if [[ -z "$SITE_DOMAIN" || -z "$SITE_PATH" || -z "$RESTIC_REPOSITORY_REMOTE" ]]; then
-		log "Error: Missing required variables in $(basename "$SITE")"
-		log "Skipping this site..."
+		log error "Error: Missing required variables in $(basename "$SITE")"
+		log error "Skipping this site..."
 		continue
 	fi
 
 	# Check if backup should run for this site, and then run it
 	if should_run_backup; then
+		BACKUPS_ATTEMPTED=$((BACKUPS_ATTEMPTED + 1))
 		if run_backup; then
 			last_backup_file="/tmp/.last_backup-${SITE_DOMAIN}"
 			date +%s > "$last_backup_file"
@@ -525,4 +643,9 @@ for SITE in "$SITES"/*.env; do
 	fi
 done
 
-log "All backups completed!"
+# Only worth mentioning if something actually happened
+if [ "$BACKUPS_ATTEMPTED" -gt 0 ]; then
+	log info "All backups completed!"
+else
+	log debug "All backups completed!"
+fi

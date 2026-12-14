@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.0] - 2026-12-14
+
+### Added
+- **Log levels** — new `LOG_LEVEL` setting (`error`, `info`, `debug`, default `info`). Routine messages like "Loading configuration…", "Backup is up to date. Skipping." and "All backups completed!" (when no backup ran) are now only logged at `debug`, so runs where nothing happens no longer produce any output.
+- **Built-in log rotation** — when the log file exceeds `LOG_MAX_SIZE` (default `5M`), it gets rotated to `.log.1` … `.log.N` and the oldest is deleted, keeping `LOG_KEEP` (default `5`) rotated files. Works without root or `logrotate`.
+
+### Changed
+- Messages about a site being overdue, up to date or having empty timestamps now include the site domain, as the "Loading configuration…" line that used to provide this context is now debug-only.
+- Leftover `DEBUG:` output from the schedule calculation now goes through the logger at `debug` level instead of always being printed.
+
 ## [0.2.0] - 2026-03-04
 
 ### Added
